@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ordini per negozio</title>
-<meta name="claude:search" content="Strumento che converte un ordine fornitore in formato HTML, copiato dal browser e incollato in un campo di testo, in un file CSV raggruppato per negozio. Unisce gli ordini multipli, ordina gli articoli alfabeticamente, calcola i totali per articolo e controlla le somme. Sembra una bolla d'ordine ordinata, con anteprima tabellare e pulsante di scaricamento.">
+<meta name="claude:search" content="Strumento che converte un ordine fornitore in formato HTML, copiato dal browser e incollato in un campo di testo, in un file Excel (.xlsx) raggruppato per negozio. Unisce gli ordini multipli, ordina gli articoli alfabeticamente, calcola i totali per articolo e controlla le somme. Sembra una bolla d'ordine ordinata, con anteprima tabellare e pulsante di scaricamento.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
@@ -49,8 +49,8 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 #msg{font-size:14px;min-height:1.5em}
 </style>
 <section class="band top">
-  <h1>Ordini fornitore → CSV per negozio</h1>
-  <p>Apri l'ordine nel browser, seleziona tutto (Ctrl+A / Cmd+A), copia e incolla qui sotto. Va bene anche il sorgente HTML o il file .htm. Gli ordini multipli vengono uniti: un blocco per negozio, articoli in ordine alfabetico, totali per articolo in fondo.</p>
+  <h1>Ordini fornitore → Excel per negozio</h1>
+  <p>Apri l'ordine nel browser, seleziona tutto (Ctrl+A / Cmd+A), copia e incolla qui sotto. Va bene anche il sorgente HTML o il file .htm. Gli ordini multipli vengono uniti: un blocco per negozio, articoli in ordine alfabetico, totali per articolo in fondo. Colonne: Descrizione, Cod ALI, QTA.</p>
   <div class="grid">
     <div class="card">
       <h2>1. Incolla l'ordine</h2>
@@ -63,11 +63,11 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
       </div>
     </div>
     <div class="card" id="out">
-      <h2>2. Scarica il CSV</h2>
+      <h2>2. Scarica il file Excel</h2>
       <div id="result"><p class="empty">Il riepilogo comparirà qui appena incolli l'ordine.</p></div>
       <div class="row">
-        <button id="dl" class="primary" type="button" disabled>Scarica CSV</button>
-        <button id="copy" type="button" disabled>Copia CSV</button>
+        <button id="dl" class="primary" type="button" disabled>Scarica Excel</button>
+        <button id="copy" type="button" disabled>Copia tabella</button>
       </div>
       <p id="msg" class="hint"></p>
     </div>
@@ -98,6 +98,7 @@ tfoot td{font-weight:700;border-bottom:0;border-top:2px solid var(--ink)}
   <div id="stores"></div>
 </section>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script>
 {
 /* ---------- Logica di analisi (nessuna dipendenza dal DOM) ---------- */
@@ -160,27 +161,34 @@ function summarize(res){
   return {list,totals,grand:totals.reduce((t,a)=>t+a[4],0),mismatch};
 }
 
-function toCSV(sm){
-  const q=v=>{v=String(v);return /[;"\r\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
-  const rows=[],H=['Cod ALI','Codart Vostro','Descrizione','U.M.','QTA'];
-  for(const s of sm.list){
-    rows.push([s.code+' '+s.name],H,...s.items,['','','Totale negozio','',s.sum],[]);
-  }
-  rows.push(['TOTALE COMPLESSIVO PER ARTICOLO'],H,...sm.totals,['','','Totale generale','',sm.grand]);
-  return '﻿'+rows.map(r=>r.map(q).join(';')).join('\r\n')+'\r\n';
+/* Righe del foglio: Descrizione, Cod ALI, QTA */
+const HEAD=['Descrizione','Cod ALI','QTA'];
+const pick=a=>[a[2],/^\d+$/.test(a[0])?+a[0]:a[0],a[4]];
+function buildRows(sm){
+  const rows=[];
+  for(const s of sm.list)rows.push([s.code+' '+s.name],HEAD,...s.items.map(pick),['Totale negozio','',s.sum],[]);
+  rows.push(['TOTALE COMPLESSIVO PER ARTICOLO'],HEAD,...sm.totals.map(pick),['Totale generale','',sm.grand]);
+  return rows;
+}
+const toTSV=rows=>rows.map(r=>r.join('\t')).join('\r\n')+'\r\n';
+function toXLSX(rows,X){
+  const ws=X.utils.aoa_to_sheet(rows);
+  ws['!cols']=[{wch:38},{wch:10},{wch:7}];
+  const wb=X.utils.book_new();X.utils.book_append_sheet(wb,ws,'Ordini per negozio');
+  return new Blob([X.write(wb,{bookType:'xlsx',type:'array'})]);
 }
 
-if(typeof module!=='undefined')module.exports={parseOrders,summarize,toCSV};
+if(typeof module!=='undefined')module.exports={parseOrders,summarize,buildRows,toTSV,toXLSX};
 
 /* ---------- Interfaccia ---------- */
 if(typeof document!=='undefined'){
   const $=id=>document.getElementById(id);
   const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  let csv='',fname='ordini_per_negozio.csv',sm=null,dl=null;
+  let rows=null,fname='ordini_per_negozio.xlsx',sm=null,dl=null;
 
-  const table=(items,footLabel,sum)=>`<div class="wrap"><table><thead><tr><th>Cod ALI</th><th>Codart Vostro</th><th>Descrizione</th><th>U.M.</th><th class="num">QTA</th></tr></thead><tbody>${
-    items.map(a=>`<tr><td>${esc(a[0])}</td><td>${esc(a[1])}</td><td>${esc(a[2])}</td><td>${esc(a[3])}</td><td class="num">${a[4]}</td></tr>`).join('')
-  }</tbody><tfoot><tr><td colspan="4">${footLabel}</td><td class="num">${sum}</td></tr></tfoot></table></div>`;
+  const table=(items,footLabel,sum)=>`<div class="wrap"><table><thead><tr><th>Descrizione</th><th>Cod ALI</th><th class="num">QTA</th></tr></thead><tbody>${
+    items.map(a=>`<tr><td>${esc(a[2])}</td><td>${esc(a[0])}</td><td class="num">${a[4]}</td></tr>`).join('')
+  }</tbody><tfoot><tr><td colspan="2">${footLabel}</td><td class="num">${sum}</td></tr></tfoot></table></div>`;
 
   function renderPreview(){
     const f=$('q').value.trim().toUpperCase();
@@ -193,11 +201,11 @@ if(typeof document!=='undefined'){
 
   function run(){
     const text=$('src').value;$('msg').textContent='';
-    if(!text.trim()){sm=null;csv='';$('result').innerHTML='<p class="empty">Il riepilogo comparirà qui appena incolli l’ordine.</p>';$('preview').hidden=true;$('dl').disabled=$('copy').disabled=true;return}
+    if(!text.trim()){sm=null;rows=null;$('result').innerHTML='<p class="empty">Il riepilogo comparirà qui appena incolli l’ordine.</p>';$('preview').hidden=true;$('dl').disabled=$('copy').disabled=true;return}
     const res=parseOrders(text);sm=summarize(res);
     if(!sm.list.length||!sm.totals.length){$('result').innerHTML='<p class="check bad">Non ho trovato negozi o articoli. Assicurati di aver copiato tutta la pagina dell’ordine.</p>';$('preview').hidden=true;$('dl').disabled=$('copy').disabled=true;return}
-    csv=toCSV(sm);
-    fname='ordini_per_negozio'+(res.orders[0]?'_'+res.orders[0]:'')+'.csv';
+    rows=buildRows(sm);
+    fname='ordini_per_negozio'+(res.orders[0]?'_'+res.orders[0]:'')+'.xlsx';
     const checked=sm.list.some(s=>s.declared!==undefined);
     const chk=sm.mismatch.length?`<p class="check bad">Attenzione: i totali non coincidono con l’ordine per i negozi ${esc(sm.mismatch.join(', '))}. Controlla di aver incollato tutto.</p>`
       :checked?`<p class="check ok">Controllo superato: le quantità coincidono con i “Totale per negozio” dell’ordine.</p>`:'<p class="check">Nessun “Totale per negozio” trovato da confrontare.</p>';
@@ -216,19 +224,21 @@ if(typeof document!=='undefined'){
     return dl=dl||false;
   }
   $('dl').addEventListener('click',async()=>{
-    if(!csv)return;$('msg').textContent='';
+    if(!rows)return;$('msg').textContent='';
+    if(!window.XLSX){$('msg').textContent='Il generatore Excel non si è caricato: ricarica la pagina, oppure usa \u201cCopia tabella\u201d e incolla in Excel.';return}
+    let blob;try{blob=toXLSX(rows,window.XLSX)}catch{$('msg').textContent='Non sono riuscito a creare il file Excel.';return}
     const d=await getDl();
     if(d){
-      try{await d.save({filename:fname,data:csv});$('msg').textContent='Salvato: '+fname}
-      catch(err){const c=err&&err.code;$('msg').textContent=c==='declined'?'Scaricamento annullato.':c==='rate_limited'?'Attendi un attimo e riprova.':'Lo scaricamento non è disponibile qui: usa “Copia CSV” e incolla in un file.'}
+      try{await d.save({filename:fname,data:blob});$('msg').textContent='Salvato: '+fname}
+      catch(err){const c=err&&err.code;$('msg').textContent=c==='declined'?'Scaricamento annullato.':c==='rate_limited'?'Attendi un attimo e riprova.':'Lo scaricamento di file Excel non è disponibile qui: usa \u201cCopia tabella\u201d e incolla in Excel.'}
       return;
     }
-    try{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download=fname;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000);$('msg').textContent='Scaricato: '+fname}
-    catch{$('msg').textContent='Lo scaricamento non è disponibile qui: usa “Copia CSV”.'}
+    try{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=fname;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000);$('msg').textContent='Scaricato: '+fname}
+    catch{$('msg').textContent='Lo scaricamento non è disponibile qui: usa \u201cCopia tabella\u201d.'}
   });
   $('copy').addEventListener('click',async()=>{
-    try{await navigator.clipboard.writeText(csv.replace(/^﻿/,''));$('msg').textContent='CSV copiato negli appunti.'}
-    catch{$('msg').textContent='Copia non riuscita: usa “Scarica CSV”.'}
+    try{await navigator.clipboard.writeText(toTSV(rows));$('msg').textContent='Tabella copiata: incollala in Excel.'}
+    catch{$('msg').textContent='Copia non riuscita: usa \u201cScarica Excel\u201d.'}
   });
   if(window.claude&&window.claude.use)getDl();
 }
